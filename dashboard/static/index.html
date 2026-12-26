@@ -6,7 +6,7 @@
     <title>Core-Echo Dashboard</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
-        body { background-color: #0f172a; color: white; font-family: 'Inter', sans-serif; overflow: hidden; }
+        body { background-color: #0f172a; color: white; font-family: 'Inter', sans-serif; }
         .hud-pulse { animation: pulse 2s infinite; }
         @keyframes pulse {
             0% { transform: scale(1); opacity: 0.8; }
@@ -15,67 +15,219 @@
         }
     </style>
 </head>
-<body class="h-screen w-screen flex flex-col items-center justify-center">
-    <div id="app" class="w-full h-full p-8 flex flex-col items-center justify-center">
-        <!-- Idle State -->
-        <div id="state-idle" class="flex flex-col items-center">
-            <h1 class="text-6xl font-bold text-slate-300" id="clock">00:00</h1>
-            <p class="text-slate-500 mt-4 text-xl">System Active</p>
+<body class="min-h-screen w-screen flex flex-col p-6 gap-6">
+    <!-- Top Bar -->
+    <header class="flex items-center justify-between gap-4 border-b border-slate-800 pb-4">
+        <div class="flex items-center gap-4">
+            <h1 class="text-2xl font-bold text-slate-100">Core-Echo</h1>
+            <span id="status-badge" class="px-3 py-1 rounded-full text-xs font-semibold bg-slate-800 text-slate-300">idle</span>
         </div>
+        <div class="text-xl font-mono text-slate-400" id="clock">00:00</div>
+    </header>
 
-        <!-- Listening HUD -->
-        <div id="state-listening" class="hidden flex-col items-center">
-            <div class="w-32 h-32 bg-blue-500 rounded-full hud-pulse mb-8"></div>
-            <h2 class="text-4xl text-blue-300">Listening...</h2>
-        </div>
+    <!-- Query Input -->
+    <form id="query-form" class="flex gap-3 max-w-4xl w-full mx-auto">
+        <input
+            id="query-input"
+            type="text"
+            placeholder="e.g., check server status and summarize logs then notify team"
+            class="flex-1 bg-slate-800 border border-slate-700 rounded-lg px-4 py-3 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500"
+        />
+        <button
+            type="submit"
+            class="bg-blue-600 hover:bg-blue-500 text-white font-semibold px-6 py-3 rounded-lg"
+        >
+            Run
+        </button>
+    </form>
 
-        <!-- Data Card -->
-        <div id="state-datacard" class="hidden w-3/4 max-w-4xl bg-slate-800 rounded-2xl p-8 shadow-2xl">
-            <h2 class="text-3xl font-bold mb-4" id="task-title">Task Executing</h2>
-            <div class="bg-slate-900 p-4 rounded text-green-400 font-mono text-sm" id="task-details">
-                {"status": "running"}
-            </div>
-        </div>
-
-        <!-- HITL Warning -->
-        <div id="state-hitl" class="hidden w-3/4 max-w-2xl bg-red-900/80 border-4 border-red-500 rounded-2xl p-8 shadow-2xl flex-col items-center">
-            <h2 class="text-5xl font-bold text-red-100 mb-6 flex items-center">⚠️ Action Required</h2>
-            <p class="text-xl text-red-200 mb-8 text-center" id="hitl-msg">Destructive action detected. Please confirm.</p>
-            <div class="flex gap-4">
-                <button class="bg-red-500 hover:bg-red-400 text-white px-8 py-3 rounded-lg font-bold">CONFIRM (Spacebar)</button>
-                <button class="bg-slate-600 hover:bg-slate-500 text-white px-8 py-3 rounded-lg font-bold">CANCEL</button>
-            </div>
-        </div>
+    <!-- Listening Banner -->
+    <div id="state-listening" class="hidden flex items-center justify-center gap-3 bg-blue-950/60 border border-blue-800 rounded-xl p-4 max-w-4xl w-full mx-auto">
+        <div class="w-4 h-4 bg-blue-400 rounded-full hud-pulse"></div>
+        <span class="text-blue-200 font-medium">Listening for voice command...</span>
     </div>
 
+    <!-- Per-task HITL Alerts -->
+    <section id="hitl-container" class="flex flex-col gap-3 max-w-4xl w-full mx-auto"></section>
+
+    <!-- Active Run & Parallel Sub-Agent Cards -->
+    <main class="flex flex-col gap-4 max-w-6xl w-full mx-auto flex-1">
+        <div id="state-idle" class="flex flex-col items-center justify-center py-16 text-slate-500">
+            <p class="text-lg">System Active — enter a query or speak a command to spawn parallel sub-agents.</p>
+        </div>
+
+        <div id="run-header" class="hidden bg-slate-800/70 border border-slate-700 rounded-xl p-4 flex items-center justify-between gap-4">
+            <div>
+                <div class="text-xs uppercase tracking-wider text-slate-400" id="run-id-label">Run</div>
+                <div class="text-lg font-semibold text-slate-100" id="run-query-label"></div>
+            </div>
+            <span id="run-status-badge" class="px-3 py-1 rounded-full text-xs font-semibold bg-blue-900 text-blue-200">running</span>
+        </div>
+
+        <div id="tasks-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+    </main>
+
     <script>
-        const states = ['idle', 'listening', 'datacard', 'hitl'];
-        
-        function switchState(targetState, payload={}) {
-            states.forEach(s => document.getElementById(`state-${s}`).classList.add('hidden'));
-            document.getElementById(`state-${targetState}`).classList.remove('hidden');
-            
-            if (targetState === 'datacard') {
-                document.getElementById('task-title').innerText = payload.title || "Executing Task";
-                document.getElementById('task-details').innerText = JSON.stringify(payload.data, null, 2);
-            } else if (targetState === 'hitl') {
-                document.getElementById('hitl-msg').innerText = payload.message || "Destructive action detected.";
-            }
-        }
+        const STATUS_COLORS = {
+            queued: "bg-slate-700 text-slate-200",
+            building: "bg-purple-900 text-purple-200",
+            awaiting_hitl: "bg-amber-900 text-amber-200",
+            running: "bg-blue-900 text-blue-200",
+            success: "bg-emerald-900 text-emerald-200",
+            failed: "bg-red-900 text-red-200",
+            aborted: "bg-rose-900 text-rose-200",
+            skipped: "bg-slate-800 text-slate-400",
+            partial: "bg-amber-900 text-amber-200",
+        };
+
+        const tasksById = new Map();
+        const hitlByTaskId = new Map();
 
         function updateClock() {
             const now = new Date();
-            document.getElementById('clock').innerText = now.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+            document.getElementById("clock").innerText = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
         }
         setInterval(updateClock, 1000);
         updateClock();
 
-        // WebSocket connection
+        function setStatusBadge(label) {
+            document.getElementById("status-badge").innerText = label;
+        }
+
+        function escapeHtml(str) {
+            return String(str ?? "")
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;");
+        }
+
+        function renderTasks() {
+            const grid = document.getElementById("tasks-grid");
+            const idle = document.getElementById("state-idle");
+            if (tasksById.size === 0) {
+                idle.classList.remove("hidden");
+                grid.innerHTML = "";
+                return;
+            }
+            idle.classList.add("hidden");
+            const cards = [];
+            for (const task of tasksById.values()) {
+                const badgeCls = STATUS_COLORS[task.status] || "bg-slate-700 text-slate-200";
+                const deps = (task.depends_on && task.depends_on.length)
+                    ? `<div class="text-xs text-slate-400 mt-1">Depends on: ${escapeHtml(task.depends_on.join(", "))}</div>`
+                    : "";
+                const duration = task.duration_ms != null
+                    ? `<span class="text-xs text-slate-400">${task.duration_ms} ms</span>`
+                    : "";
+                const body = task.result
+                    ? JSON.stringify(task.result.parsed ?? task.result, null, 2)
+                    : (task.error ? task.error : JSON.stringify(task.parameters || {}, null, 2));
+                cards.push(`
+                    <article class="bg-slate-800 border border-slate-700 rounded-xl p-4 flex flex-col gap-2 shadow">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="font-mono text-xs text-slate-400">${escapeHtml(task.task_id)}</span>
+                            <div class="flex items-center gap-2">
+                                ${duration}
+                                <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${badgeCls}">${escapeHtml(task.status)}</span>
+                            </div>
+                        </div>
+                        <div class="font-semibold text-slate-100 truncate">${escapeHtml(task.agent_name || task.intent)}</div>
+                        <div class="text-xs text-slate-300">${escapeHtml(task.query || "")}</div>
+                        ${deps}
+                        <pre class="bg-slate-900 rounded p-2 text-xs text-emerald-300 overflow-auto max-h-40 mt-1">${escapeHtml(body)}</pre>
+                    </article>
+                `);
+            }
+            grid.innerHTML = cards.join("");
+        }
+
+        function renderHitl() {
+            const container = document.getElementById("hitl-container");
+            const items = [];
+            for (const item of hitlByTaskId.values()) {
+                items.push(`
+                    <div class="bg-red-950/80 border-2 border-red-500 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                        <div>
+                            <div class="text-red-200 font-bold">Action Required (${escapeHtml(item.task_id)})</div>
+                            <div class="text-red-100 text-sm">${escapeHtml(item.message)}</div>
+                        </div>
+                        <div class="flex gap-2 shrink-0">
+                            <button onclick="sendHitl('${escapeHtml(item.task_id)}', true)" class="bg-red-500 hover:bg-red-400 text-white px-4 py-2 rounded-lg text-sm font-bold">CONFIRM</button>
+                            <button onclick="sendHitl('${escapeHtml(item.task_id)}', false)" class="bg-slate-600 hover:bg-slate-500 text-white px-4 py-2 rounded-lg text-sm font-bold">CANCEL</button>
+                        </div>
+                    </div>
+                `);
+            }
+            container.innerHTML = items.join("");
+        }
+
         const ws = new WebSocket(`ws://${window.location.host}/ws`);
-        ws.onmessage = (event) => {
-            const data = JSON.parse(event.data);
-            switchState(data.state, data.payload);
+        window.sendHitl = function (taskId, approved) {
+            if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "hitl_response", task_id: taskId, approved }));
+            } else {
+                fetch(`/hitl/${encodeURIComponent(taskId)}`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ approved }),
+                });
+            }
         };
+
+        ws.onmessage = (event) => {
+            const { state, payload } = JSON.parse(event.data);
+            setStatusBadge(state);
+            const listening = document.getElementById("state-listening");
+
+            if (state === "listening") {
+                listening.classList.remove("hidden");
+            } else if (state === "idle") {
+                listening.classList.add("hidden");
+            } else if (state === "run_started") {
+                listening.classList.add("hidden");
+                tasksById.clear();
+                document.getElementById("run-header").classList.remove("hidden");
+                document.getElementById("run-id-label").innerText = `Run ${payload.run_id}`;
+                document.getElementById("run-query-label").innerText = payload.query || "";
+                const rBadge = document.getElementById("run-status-badge");
+                rBadge.innerText = "running";
+                rBadge.className = `px-3 py-1 rounded-full text-xs font-semibold ${STATUS_COLORS.running}`;
+                for (const t of payload.tasks || []) {
+                    tasksById.set(t.task_id, { ...t, status: t.status || "queued" });
+                }
+                renderTasks();
+            } else if (state === "task_update") {
+                const prev = tasksById.get(payload.task_id) || {};
+                tasksById.set(payload.task_id, { ...prev, ...payload });
+                renderTasks();
+            } else if (state === "run_finished") {
+                const rBadge = document.getElementById("run-status-badge");
+                rBadge.innerText = payload.status || "done";
+                rBadge.className = `px-3 py-1 rounded-full text-xs font-semibold ${STATUS_COLORS[payload.status] || STATUS_COLORS.success}`;
+            } else if (state === "hitl") {
+                hitlByTaskId.set(payload.task_id, payload);
+                renderHitl();
+            } else if (state === "hitl_resolved") {
+                hitlByTaskId.delete(payload.task_id);
+                renderHitl();
+            } else if (state === "datacard") {
+                listening.classList.add("hidden");
+            }
+        };
+
+        document.getElementById("query-form").addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const input = document.getElementById("query-input");
+            const query = input.value.trim();
+            if (!query) return;
+            input.value = "";
+            await fetch("/query", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ query }),
+            });
+        });
     </script>
 </body>
 </html>
